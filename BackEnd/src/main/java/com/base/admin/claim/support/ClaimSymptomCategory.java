@@ -36,6 +36,26 @@ public final class ClaimSymptomCategory {
     private ClaimSymptomCategory() {
     }
 
+    /**
+     * 事件性质里用的名字。命中了具体流程就用流程标题。
+     * 没有具体分支时用产品大类（产品质量、蔬菜质量、物流服务、服务信息），不用「现象」这个占位词。
+     */
+    public static String natureName(String actionTitle, String category) {
+        String title = ClaimTexts.empty(actionTitle);
+        if (!title.isBlank() && !"现象".equals(title)) {
+            return title;
+        }
+        String value = ClaimTexts.empty(category);
+        String family = familyOf(value);
+        if (!family.isBlank()) {
+            return family;
+        }
+        if (!value.isBlank() && !"现象".equals(value)) {
+            return value;
+        }
+        return OTHER;
+    }
+
     /** 下拉改过的大类保留。现象原文变了、又没改大类时，按新原文重判。 */
     public static String choose(String submitted, String previous, boolean textChanged, String computed) {
         String chosen = ClaimTexts.empty(submitted);

@@ -1,6 +1,7 @@
 package com.base.admin.claim;
 
 import com.base.admin.claim.support.ClaimSymptomCategory;
+import com.base.admin.claim.support.ClaimTexts;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -36,6 +37,24 @@ class ClaimSymptomCategoryTest {
         assertFalse(ClaimSymptomCategory.widenKeys("口感老柴").contains("轻微开化"));
         assertTrue(ClaimSymptomCategory.widenKeys("物流服务").isEmpty());
         assertTrue(ClaimSymptomCategory.widenKeys("其他").isEmpty());
+    }
+
+    @Test
+    void namesTheProductFamilyWhenNoBranchMatched() {
+        assertEquals("产品质量", ClaimSymptomCategory.natureName(null, "产品质量"));
+        assertEquals("产品质量", ClaimSymptomCategory.natureName("现象", "产品质量"));
+        assertEquals("产品质量", ClaimSymptomCategory.natureName("", "口感老柴"));
+        assertEquals("物流服务", ClaimSymptomCategory.natureName(null, "轻微开化"));
+        assertEquals("老客", ClaimSymptomCategory.natureName("老客", "产品质量"));
+        assertEquals("其他", ClaimSymptomCategory.natureName("现象", ""));
+    }
+
+    @Test
+    void treatsExcessWaterAsTheSameQualityIssue() {
+        assertTrue(ClaimTexts.moistureIssue("牛肋排炒了好长时间水份都还是那么多"));
+        assertTrue(ClaimTexts.moistureIssue("羊肉口感绵、不紧实，水份大"));
+        assertFalse(ClaimTexts.moistureIssue("牛里脊有点老，嚼不动"));
+        assertFalse(ClaimTexts.moistureIssue("开化后有血水"));
     }
 
     @Test

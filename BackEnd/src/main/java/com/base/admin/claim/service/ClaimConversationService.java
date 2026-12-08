@@ -33,8 +33,10 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.regex.Matcher;
@@ -536,19 +538,19 @@ public class ClaimConversationService {
 
     private String suggest(ClaimCase claim, ClaimSopNode action, HistoryMatches matches, String evidence) {
         String raw;
+        String name = ClaimSymptomCategory.natureName(action == null ? "" : action.getTitle(), matches.category());
         if (!matches.judged()) {
-            raw = advice("历史对照没有完成，本次现象还不能定论。",
+            raw = advice("历史对照没有完成，本次问题还不能定论。",
                     "请人工核对现象、产品和顾客诉求，特殊索赔先对照消协法分流。",
-                    "先不要自动给惩罚性赔偿，按现象人工定方案。",
+                    "先不要自动给惩罚性赔偿，按「" + name + "」人工定方案。",
                     "您好，这边先帮您核实情况和凭证，核实清楚后再给您明确处理方案，请您稍等。");
         } else if (matches.actionable.isEmpty()) {
-            String title = action == null ? "现象" : action.getTitle();
-            raw = advice("没有等价的历史参照，按「" + title + "」定性，并对照消协法看是否触发惩罚性赔偿。",
+            raw = advice("没有等价的历史参照，按「" + name + "」定性，并对照消协法看是否触发惩罚性赔偿。",
                     "按该流程核实证据、客群和责任；顾客索赔时先分流食安十倍还是欺诈赔三。",
-                    "按「" + title + "」处理。",
+                    "按「" + name + "」处理。",
                     "您好，非常抱歉给您带来不便。我们会按核实结果给您补发或补偿，请您配合提供照片或凭证。");
         } else {
-            raw = asAdvice(withoutNoHistoryClaim(synthesize(claim, sopSentence(action), evidence)));
+            raw = asAdvice(withoutNoHistoryClaim(synthesize(claim, sopSentence(claim, action), evidence)));
         }
         return polish(claim, raw);
     }
@@ -712,9 +714,10 @@ public class ClaimConversationService {
         }
     }
 
-    private String sopSentence(ClaimSopNode action) {
+    private String sopSentence(ClaimCase claim, ClaimSopNode action) {
         if (action == null) {
-            return "没有命中流程分支，请人工按现象定方案。";
+            String name = ClaimSymptomCategory.natureName("", claim == null ? "" : claim.getSymptomCategory());
+            return "没有命中具体流程分支，按「" + name + "」定方案。";
         }
         return "按「" + action.getTitle() + "」处理：" + ClaimTexts.empty(action.getContent());
     }
@@ -729,7 +732,11 @@ public class ClaimConversationService {
             if (!productGroup.isBlank() && !ClaimProductGroup.OTHER.equals(productGroup)) {
                 text.append("，产品：").append(productGroup);
             }
-            text.append("。只在这一范围的历史案例和理赔档案里对照。\n");
+            text.append("。先在这一范围对照。");
+            if (matches.sameIssueWidened()) {
+                text.append("同一产品里没有水份问题的等价案例，已把这一产品大类里的水份问题一并对照。");
+            }
+            text.append("\n");
         }
         if (!matches.judged()) {
             text.append("历史参照案例：双向 NLI 没有完成，本次没有可参照的历史案例。\n");
@@ -870,6 +877,29 @@ public class ClaimConversationService {
                 }
             }
         }
+        boolean sameIssueWidened = false;
+        if (ClaimTexts.moistureIssue(claim.getSymptom())
+                && !productGroup.isBlank() && !ClaimProductGroup.OTHER.equals(productGroup)) {
+            if (!(pool instanceof ArrayList<RefRow>)) {
+                pool = new ArrayList<>(pool);
+            }
+            Set<String> seen = new HashSet<>();
+            for (RefRow row : pool) {
+                seen.add(row.source() + ":" + row.id());
+            }
+            for (RefRow row : loadRefs(claim, keys, "")) {
+                if (!seen.add(row.source() + ":" + row.id())) {
+                    continue;
+                }
+                if (ClaimTexts.moistureIssue(row.phenomenon() + row.opinion())) {
+                    pool.add(row);
+                    sameIssueWidened = true;
+                }
+            }
+            if (sameIssueWidened) {
+                note(progress, "「" + productGroup + "」里没有单独的水份案例，改为对照「" + category + "」里的水份问题。");
+            }
+        }
         String claimOriginal = complaintOriginal(claim);
         LinkedHashSet<String> phenomena = new LinkedHashSet<>();
         for (RefRow row : pool) {
@@ -893,10 +923,14 @@ public class ClaimConversationService {
         List<Ranked> actionable = new ArrayList<>();
         List<Ranked> special = new ArrayList<>();
         List<Ranked> similar = new ArrayList<>();
+        boolean moistureClaim = ClaimTexts.moistureIssue(claim.getSymptom());
         boolean judged = pending.isEmpty() || judgement.completed() || !exact.isEmpty();
-        if (judged) {
+        if (judged || moistureClaim) {
             for (RefRow row : pool) {
                 double similarity = exact.getOrDefault(row.phenomenon(), judgement.scoreOf(row.phenomenon()));
+                if (moistureClaim && ClaimTexts.moistureIssue(row.phenomenon() + row.opinion()) && similarity < 0.92) {
+                    similarity = 0.92;
+                }
                 if (similarity < 0.8) {
                     continue;
                 }
@@ -911,11 +945,14 @@ public class ClaimConversationService {
                 }
             }
         }
+        if (!judged && !actionable.isEmpty()) {
+            judged = true;
+        }
         Comparator<Ranked> order = Comparator.comparingDouble((Ranked item) -> item.similarity).reversed();
         actionable.sort(order);
         special.sort(order);
         similar.sort(order);
-        return new HistoryMatches(actionable, special, similar, judged, category, productGroup);
+        return new HistoryMatches(actionable, special, similar, judged, category, productGroup, sameIssueWidened);
     }
 
     /** 先按现象大类和产品分组取出历史案例和已出建议的档案。 */
@@ -1372,7 +1409,7 @@ public class ClaimConversationService {
     }
 
     private record HistoryMatches(List<Ranked> actionable, List<Ranked> special, List<Ranked> similar, boolean judged,
-                                  String category, String productGroup) {
+                                  String category, String productGroup, boolean sameIssueWidened) {
         String ids() {
             StringBuilder text = new StringBuilder();
             appendIds(text, actionable);

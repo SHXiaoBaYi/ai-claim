@@ -286,6 +286,13 @@ public final class ClaimTexts {
         return a.length() >= 2 && a.equals(b);
     }
 
+    /** 水份大、炒了还是出水，是同一类质量问题。血水不算。 */
+    public static boolean moistureIssue(String text) {
+        String value = empty(text);
+        return value.contains("水份") || value.contains("水分大") || value.contains("水分多")
+                || value.contains("出水") || value.contains("不紧实");
+    }
+
     /** 投诉原文里完整出现了历史现象。短词不靠包含关系算等价。 */
     public static boolean containsPhenomenon(String complaint, String phenomenon) {
         String key = phenomenonKey(phenomenon);
