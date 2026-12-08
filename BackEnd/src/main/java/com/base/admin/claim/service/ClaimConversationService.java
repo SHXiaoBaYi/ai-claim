@@ -322,6 +322,8 @@ public class ClaimConversationService {
                 用户已经说清补发、退款、赔偿、换货或金额，并要求按这个处理的，是 FOLLOW，不是 REVISE。
                 没有正在录入的投诉时，不要输出 CONTINUE。
                 正在录入时，回答电话、姓名、门店、产品、现象、诉求的，输出 CONTINUE，不要输出 NEW。
+                已经出过综合建议时，用户又发来带「购买人/收件人/购买店铺/购买产品/反馈点」等字段的整单投诉，
+                或换了另一位顾客姓名/电话，一律 NEW，不要输出 REVISE 或 ASK。
                 """;
         StringBuilder user = new StringBuilder();
         if (collecting == null) {
@@ -348,6 +350,9 @@ public class ClaimConversationService {
             }
             if (!hasAdvice && (intent == TurnIntent.REVISE || intent == TurnIntent.ASK || intent == TurnIntent.FOLLOW)) {
                 intent = collecting != null ? TurnIntent.CONTINUE : TurnIntent.NEW;
+            }
+            if (shouldOpenNewComplaint(text, collecting, advised, intent)) {
+                intent = TurnIntent.NEW;
             }
             log.info("理赔意图 {} : {}", intent, ClaimTexts.clip(text, 80));
             return intent;
@@ -383,6 +388,9 @@ public class ClaimConversationService {
         if (text.contains("新投诉") || text.contains("新的投诉") || text.contains("再录一单")) {
             return TurnIntent.NEW;
         }
+        if (shouldOpenNewComplaint(text, collecting, advised, null)) {
+            return TurnIntent.NEW;
+        }
         if (hasAdvice && ClaimTexts.isUserPlan(text)) {
             return TurnIntent.FOLLOW;
         }
@@ -396,6 +404,26 @@ public class ClaimConversationService {
             return TurnIntent.ASK;
         }
         return TurnIntent.NEW;
+    }
+
+    /**
+     * 已有建议时，整单新投诉或另一位顾客不能再挂到旧档案上改建议。
+     * 明确说改方案/重出时仍走 REVISE/ASK/FOLLOW。
+     */
+    private boolean shouldOpenNewComplaint(String text, ClaimCase collecting, ClaimCase advised, TurnIntent intent) {
+        if (collecting != null || advised == null || ClaimTexts.blank(advised.getRecommendation())) {
+            return false;
+        }
+        if (intent == TurnIntent.ABORT || intent == TurnIntent.NEW) {
+            return false;
+        }
+        if (ClaimTexts.isAdviceRevision(text) || ClaimTexts.isUserPlan(text) || ClaimTexts.isAbortPhrase(text)) {
+            return false;
+        }
+        if (ClaimTexts.looksLikeNewComplaint(text)) {
+            return true;
+        }
+        return ClaimTexts.isDifferentComplaintParty(text, advised.getCustomerName(), advised.getCustomerPhone());
     }
 
     private void rejectCurrentAdvice(ClaimCase claim) {

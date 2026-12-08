@@ -44,6 +44,23 @@ class ClaimFactParseTest {
     }
 
     @Test
+    void opensNewArchiveForStructuredComplaintsAndDifferentBuyers() {
+        String meng = "1.购买人：孟女士13579418608 2.购买店铺：河北路店 3.购买时间：2026-11-27 4.购买产品：牛肉卷2盒 5.反馈点：有一盒异味";
+        String liu = "1.收件人：刘俊华，17200913126-5637 地址：江苏省无锡市 2.购买店铺：天猫 3.购买产品：牛排 4.反馈点：漏气";
+        String revise = "不满意，重新再给一条建议";
+        assertTrue(ClaimTexts.looksLikeNewComplaint(meng));
+        assertTrue(ClaimTexts.looksLikeNewComplaint(liu));
+        assertFalse(ClaimTexts.looksLikeNewComplaint(revise));
+        assertFalse(ClaimTexts.looksLikeNewComplaint("不满意"));
+        assertEquals("孟女士", ClaimTexts.partyNameOf(meng));
+        assertEquals("刘俊华", ClaimTexts.partyNameOf(liu));
+        assertTrue(ClaimTexts.isDifferentComplaintParty(meng, "陈女士", "13899889069"));
+        assertTrue(ClaimTexts.isDifferentComplaintParty(liu, "陈女士", "13899889069"));
+        assertFalse(ClaimTexts.isDifferentComplaintParty(
+                "1.购买人：陈女士13899889069 2.购买店铺：青年路店", "陈女士", "13899889069"));
+    }
+
+    @Test
     void recognizesAbortAndIgnoresGreeting() {
         assertTrue(ClaimTexts.isAbortPhrase("不投诉了"));
         assertTrue(ClaimTexts.isAbortPhrase("中断投诉"));

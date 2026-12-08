@@ -213,6 +213,82 @@ public final class ClaimTexts {
         return value.matches("^(部分修改|改一下|修改一下|调整一下|我要改|改改|帮我改|再改一下)$");
     }
 
+    /**
+     * 这句话像一笔新投诉录入，不是在改当前建议。
+     * 典型是带购买人/收件人、门店、产品等字段的整单，或明确说新投诉。
+     */
+    public static boolean looksLikeNewComplaint(String text) {
+        String value = empty(text);
+        if (value.length() < 20) {
+            return false;
+        }
+        if (isAdviceRevision(text) || isUserPlan(text) || isAbortPhrase(text)) {
+            return false;
+        }
+        if (value.contains("新投诉") || value.contains("新的投诉") || value.contains("再录一单")) {
+            return true;
+        }
+        int signals = 0;
+        if (value.matches("(?s).*?(购买人|收件人|订货人|收货人|顾客姓名|客户姓名).*")) {
+            signals++;
+        }
+        if (value.contains("购买店铺") || value.contains("购买门店") || value.contains("购买时间")
+                || value.contains("到货时间") || value.contains("购买产品")) {
+            signals++;
+        }
+        if (value.contains("反馈点") || value.contains("反馈") || value.contains("投诉") || value.contains("问题")) {
+            signals++;
+        }
+        if (!phoneOf(value).isBlank()) {
+            signals++;
+        }
+        if (Pattern.compile("1[.、．:：]").matcher(value).find()
+                && Pattern.compile("2[.、．:：]").matcher(value).find()) {
+            signals++;
+        }
+        return signals >= 2;
+    }
+
+    /** 投诉单里的当事人：优先购买人/收件人，再退回普通姓名识别。 */
+    public static String partyNameOf(String text) {
+        if (blank(text)) {
+            return "";
+        }
+        Matcher buyer = Pattern.compile("(?:购买人|收件人|订货人|收货人)[:：\\s]*([\\u4e00-\\u9fa5]{1,4}(?:先生|女士|小姐)?)")
+                .matcher(text);
+        if (buyer.find()) {
+            return buyer.group(1);
+        }
+        return customerNameOf(text);
+    }
+
+    /**
+     * 这句话里的顾客/电话，和当前已出建议的档案不是同一人。
+     * 用来避免把另一单挂到旧档案上改建议。
+     */
+    public static boolean isDifferentComplaintParty(String text, String knownName, String knownPhone) {
+        String phone = phoneOf(text);
+        String name = partyNameOf(text);
+        String known = empty(knownPhone).replaceAll("\\D", "");
+        if (known.startsWith("86") && known.length() >= 13) {
+            known = known.substring(known.length() - 11);
+        }
+        if (!blank(phone) && !blank(known) && !phone.equals(known)) {
+            return true;
+        }
+        String left = normalizePartyName(name);
+        String right = normalizePartyName(knownName);
+        return !blank(left) && !blank(right) && !left.equals(right);
+    }
+
+    private static String normalizePartyName(String name) {
+        String value = empty(name).replaceAll("\\s+", "");
+        if (value.endsWith("先生") || value.endsWith("女士") || value.endsWith("小姐")) {
+            return value.substring(0, value.length() - 2);
+        }
+        return value;
+    }
+
     public static String customerNameOf(String text) {
         if (blank(text)) {
             return "";
