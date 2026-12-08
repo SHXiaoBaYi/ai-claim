@@ -883,15 +883,39 @@ public class ClaimConversationService {
                     "请人工核对现象、产品和顾客诉求，特殊索赔先对照消协法分流。",
                     "先不要自动给惩罚性赔偿，按「" + name + "」人工定方案。",
                     "您好，这边先帮您核实情况和凭证，核实清楚后再给您明确处理方案，请您稍等。");
-        } else if (matches.actionable.isEmpty()) {
-            raw = advice("没有等价的历史参照，按「" + name + "」定性，并对照消协法看是否触发惩罚性赔偿。",
-                    "按该流程核实证据、客群和责任；顾客索赔时先分流食安十倍还是欺诈赔三。",
-                    "按「" + name + "」处理。",
-                    "您好，非常抱歉给您带来不便。我们会按核实结果给您补发或补偿，请您配合提供照片或凭证。");
         } else {
-            raw = asAdvice(withoutNoHistoryClaim(synthesize(claim, sopSentence(claim, action), evidence)));
+            // 没有完全等价历史时也要走合成：用相似案例、同大类人工建议、SOP 举一反三，禁止写「没有等价的历史参照」。
+            String drafted = synthesize(claim, sopSentence(claim, action), evidence);
+            if (saysNoHistory(drafted)) {
+                raw = analogyFallback(name, matches);
+            } else {
+                raw = asAdvice(withoutNoHistoryClaim(drafted));
+                if (saysNoHistory(raw)) {
+                    raw = analogyFallback(name, matches);
+                }
+            }
         }
         return polish(claim, raw);
+    }
+
+    private boolean saysNoHistory(String text) {
+        String value = ClaimTexts.empty(text);
+        return value.contains("没有等价的历史参照")
+                || value.contains("没有历史参照案例")
+                || value.contains("没有可参照的历史")
+                || value.contains("没有历史参照");
+    }
+
+    /** 模型仍写出「没有历史」时的可执行兜底：按大类/相似案例口径给方案，不报没有参照。 */
+    private String analogyFallback(String name, HistoryMatches matches) {
+        boolean hasSimilar = matches != null && !matches.similar.isEmpty();
+        String nature = "按「" + name + "」定性，对照消协法和同类处理经验定责任与理赔口径。";
+        String actions = "核实证据、客群和责任；核对物流时效、物流轨迹，并结合收货地址远近综合研判；顾客索赔时先分流食安十倍还是欺诈赔三。";
+        String plan = hasSimilar
+                ? "举一反三参照同大类相似案例的结案方式处理，未核实前不承诺惩罚性赔偿。"
+                : "按「" + name + "」及理赔 SOP 处理，未核实前不承诺惩罚性赔偿。";
+        return advice(nature, actions, plan,
+                "您好，非常抱歉给您带来不便。我们会按核实结果给您补发或补偿，请您配合提供照片或凭证。");
     }
 
     /** 出稿后再卡一次：样品取回、物流核查、参考话术不写退款。 */
@@ -930,11 +954,14 @@ public class ClaimConversationService {
         return text;
     }
 
-    /** 已经命中历史参照时，模型仍可能套「没有历史参照案例」这句，删掉。 */
+    /** 模型仍可能套「没有历史参照」类空结论，整行删掉。 */
     private String withoutNoHistoryClaim(String decision) {
         StringBuilder kept = new StringBuilder();
         for (String line : ClaimTexts.empty(decision).split("\\n")) {
-            if (line.contains("没有历史参照案例")) {
+            if (line.contains("没有历史参照案例")
+                    || line.contains("没有等价的历史参照")
+                    || line.contains("没有可参照的历史")
+                    || line.contains("没有历史参照")) {
                 continue;
             }
             if (!kept.isEmpty()) {
@@ -1034,8 +1061,8 @@ public class ClaimConversationService {
                 4. 给顾客的参考话术：客服可直接发给顾客的原话，一两段，口语、致歉、说明下一步。不要出现退款、退货、退钱。不要写内部追责，不要对顾客念法条编号，除非顾客已经主张索赔。
                 每项一到两句。不要罗列案例，不要写依据标题。
                 下面三条优先于历史案例和 SOP 里的相反写法：仅无法判定的异物安排取回样品；可直接判定的异物和异味类问题都不取回；行动步骤每次都核对物流时效、物流轨迹，并结合收货地址远近综合研判；参考话术不写退款。
-                证据里已经有历史参照案例时，禁止写「没有历史参照案例」。
-                特殊案例不能当作这次的处理动作。相似案例不能当主依据。
+                禁止写「没有等价的历史参照」「没有历史参照案例」「没有可参照的历史」。没有完全等价历史时，必须举一反三：优先迁移相似案例结案方式，其次同大类人工采纳建议，再对照 SOP 和消协法，直接给出可执行方案。
+                特殊案例不能当作这次的处理动作。有完全等价历史参照时，相似案例只作辅证；没有完全等价历史参照时，相似案例就是举一反三的主参照。
                 货品不够、漏装不要写成缺斤，不要写退一赔三。缺斤查实且构成虚标/欺诈才写退一赔三，异物或变质索赔查实才写十倍且不足按 1000 元。
                 包装漏气、口感、肥瘦等无安全风险的，只补发或补偿，不要写惩罚性赔偿。
                 牛羊肉坏了不要写成蔬菜坏果。用中文，不要输出 JSON。
@@ -1077,9 +1104,15 @@ public class ClaimConversationService {
             text.append("\n");
         }
         if (!matches.judged()) {
-            text.append("历史参照案例：双向 NLI 没有完成，本次没有可参照的历史案例。\n");
+            text.append("历史参照案例：双向 NLI 没有完成，请先按消协法、SOP 和同大类人工建议给出可执行方案，不要写「没有历史参照」。\n");
         } else if (matches.actionable.isEmpty()) {
-            text.append("历史参照案例：这一类里没有现象等价度达到 0.9 的可参照记录。\n");
+            text.append("历史参照案例：这一类里没有现象等价度达到 0.9 的完全等价记录。");
+            if (!matches.similar.isEmpty()) {
+                text.append("请用下方相似案例举一反三，迁移结案口径，写出可执行方案。");
+            } else {
+                text.append("请按同大类人工建议、SOP 和消协法举一反三，写出可执行方案。");
+            }
+            text.append("禁止写「没有等价的历史参照」「没有历史参照案例」。\n");
         } else {
             text.append("历史参照案例（双向 NLI 等价度不低于 0.9）：\n");
             appendCases(text, matches.actionable);
@@ -1089,7 +1122,11 @@ public class ClaimConversationService {
             appendCases(text, matches.special);
         }
         if (!matches.similar.isEmpty()) {
-            text.append("相似案例（等价度 0.8～0.9）：\n");
+            if (matches.actionable.isEmpty()) {
+                text.append("相似/近邻案例（本次作举一反三主参照，迁移结案口径，不要照抄产品名）：\n");
+            } else {
+                text.append("相似案例（等价度 0.8～0.9）：\n");
+            }
             appendCases(text, matches.similar);
         }
         if (symptom != null) {
@@ -1296,6 +1333,22 @@ public class ClaimConversationService {
         }
         if (!judged && !actionable.isEmpty()) {
             judged = true;
+        }
+        // 没有完全等价、也没有 0.8+ 相似时，把同池 0.7+ 近邻放进相似列表，供举一反三。
+        if (judged && actionable.isEmpty() && similar.isEmpty()) {
+            for (RefRow row : pool) {
+                double similarity = exact.getOrDefault(row.phenomenon(), judgement.scoreOf(row.phenomenon()));
+                if (moistureClaim && ClaimTexts.moistureIssue(row.phenomenon() + row.opinion()) && similarity < 0.92) {
+                    similarity = 0.92;
+                }
+                if (similarity < 0.7 || similarity >= 0.8) {
+                    continue;
+                }
+                if (ClaimTexts.noClaimOutcome(row.judgment(), row.resultText(), row.opinion(), row.adminResult())) {
+                    continue;
+                }
+                similar.add(new Ranked(row, similarity));
+            }
         }
         Comparator<Ranked> order = Comparator.comparingDouble((Ranked item) -> item.similarity).reversed();
         actionable.sort(order);
