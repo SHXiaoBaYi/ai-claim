@@ -26,7 +26,7 @@ let kicking = false;
 function isDingTalkBridgePath() {
   try {
     const path = window.location.pathname || '';
-    // 钉钉 H5 落地页：免登失败时不要踢去扫码登录
+    // 钉钉 H5 落地页：接口 401 时不要踢去后台扫码登录
     return (
       path.includes('/dingtalk/bridge') ||
       path.includes('/train/cashier-assistant') ||
@@ -38,6 +38,11 @@ function isDingTalkBridgePath() {
   } catch {
     return false;
   }
+}
+
+/** 理赔免登页请求不要带后台 JWT，避免过期 token 触发互踢逻辑。 */
+function shouldSkipAdminToken() {
+  return isDingTalkBridgePath();
 }
 
 /** 处理认证/授权失败，返回 true 表示已拦截 */
@@ -79,9 +84,11 @@ const service = axios.create({
 
 service.interceptors.request.use(
   (config) => {
-    const token = getToken();
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
+    if (!shouldSkipAdminToken()) {
+      const token = getToken();
+      if (token) {
+        config.headers.Authorization = `Bearer ${token}`;
+      }
     }
     return config;
   },

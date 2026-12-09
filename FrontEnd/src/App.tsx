@@ -13,27 +13,41 @@ import type { RootState, AppDispatch } from '@/store';
 
 dayjs.locale('zh-cn');
 
+/** 钉钉打开的理赔 H5：不进后台登录门，也不等 getInfo。 */
+function isClaimPublicPath() {
+  try {
+    const path = window.location.pathname || '';
+    return path.includes('/claim/refs') || path.includes('/claim/advice') || path.includes('/claim/mine');
+  } catch {
+    return false;
+  }
+}
+
 export default function App() {
   const dispatch = useDispatch<AppDispatch>();
   const themeConfig = useSelector((state: RootState) => state.theme.config);
   const token = useSelector((state: RootState) => state.user.token);
   const menus = useSelector((state: RootState) => state.menu.menus);
   const routesLoaded = useSelector((state: RootState) => state.menu.routesLoaded);
+  const claimPublic = isClaimPublicPath();
 
   const fetchingRef = useRef(false);
 
   useEffect(() => {
+    if (claimPublic) {
+      return;
+    }
     if (token && !routesLoaded && !fetchingRef.current) {
       fetchingRef.current = true;
       dispatch(getInfo()).finally(() => {
         fetchingRef.current = false;
       });
     }
-  }, [token, routesLoaded, dispatch]);
+  }, [token, routesLoaded, dispatch, claimPublic]);
 
   // 定时探活：被其他设备强制下线后尽快跳回登录页
   useEffect(() => {
-    if (!token) {
+    if (!token || claimPublic) {
       return;
     }
     const timer = window.setInterval(() => {
@@ -42,10 +56,11 @@ export default function App() {
       });
     }, 10000);
     return () => window.clearInterval(timer);
-  }, [token]);
+  }, [token, claimPublic]);
 
-  const isLoggedIn = !!token && routesLoaded;
-  const showLoading = token && !routesLoaded;
+  // 免登 H5 始终走未登录路由，避免过期后台 token 卡住转圈或踢去扫码页
+  const isLoggedIn = !claimPublic && !!token && routesLoaded;
+  const showLoading = !claimPublic && !!token && !routesLoaded;
   // 登录态变化才重建路由；避免每次渲染 new createBrowserRouter 导致导航丢状态
   const router = useMemo(() => createAppRouter(menus, isLoggedIn), [menus, isLoggedIn]);
 
