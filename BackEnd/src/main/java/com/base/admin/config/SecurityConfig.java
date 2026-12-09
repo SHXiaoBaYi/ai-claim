@@ -40,7 +40,8 @@ public class SecurityConfig {
                                 "/auth/dingtalk/login",
                                 "/auth/dingtalk/sso",
                                 "/claim/refs/**",
-                                "/claim/advice/**")
+                                "/claim/advice/**",
+                                "/claim/mine/**")
                         .permitAll()
                         .requestMatchers("/uploads/**").permitAll()
                         .requestMatchers("/swagger-ui/**", "/v3/api-docs/**", "/swagger-ui.html").permitAll()

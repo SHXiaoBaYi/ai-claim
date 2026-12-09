@@ -266,3 +266,70 @@ export function editClaimAdviceApi(
 ) {
   return request.post<unknown, ClaimAdvicePage>(`/claim/advice/${encodeURIComponent(token)}/partial`, data);
 }
+
+export type ClaimMineBootstrap = {
+  corpId?: string;
+  agentId?: string;
+  clientId?: string;
+  robotCode?: string;
+  timeStamp?: string;
+  nonceStr?: string;
+  signature?: string;
+  url?: string;
+  oauthUrl?: string;
+};
+
+export type ClaimMineItem = {
+  id: number;
+  status?: string;
+  statusLabel?: string;
+  customerName?: string;
+  productName?: string;
+  symptom?: string;
+  symptomCategory?: string;
+  recommendationBrief?: string;
+  adviceToken?: string;
+  updateTime?: string;
+};
+
+export type ClaimMinePage = {
+  session?: string;
+  senderId?: string;
+  robotCode?: string;
+  items?: ClaimMineItem[];
+};
+
+export type ClaimMineDetail = {
+  id: number;
+  status?: string;
+  statusLabel?: string;
+  customerName?: string;
+  productName?: string;
+  storeName?: string;
+  symptom?: string;
+  symptomCategory?: string;
+  recommendation?: string;
+  adviceToken?: string;
+  followText?: string;
+  followScheme?: string;
+};
+
+export type ClaimMineAuth = {
+  authCode?: string;
+  mode?: 'corp' | 'oauth' | string;
+  session?: string;
+};
+
+export function getClaimMineBootstrapApi(url: string) {
+  return request.get<unknown, ClaimMineBootstrap>('/claim/mine/bootstrap', {
+    params: { url },
+  });
+}
+
+export function openClaimMineApi(data: ClaimMineAuth) {
+  return request.post<unknown, ClaimMinePage>('/claim/mine/open', data);
+}
+
+export function getClaimMineDetailApi(id: number, data: ClaimMineAuth) {
+  return request.post<unknown, ClaimMineDetail>(`/claim/mine/${id}`, data);
+}

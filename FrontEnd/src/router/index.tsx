@@ -35,6 +35,7 @@ const NotFound = lazy(() => import('@/pages/404'));
 const ClaimRefs = lazy(() => import('@/pages/claim/refs'));
 const ClaimAdvice = lazy(() => import('@/pages/claim/advice'));
 const ClaimLawView = lazy(() => import('@/pages/claim/advice/LawView'));
+const ClaimMine = lazy(() => import('@/pages/claim/mine'));
 
 function withSuspense(Component: LazyExoticComponent<any>) {
   return (
@@ -129,6 +130,11 @@ export function createAppRouter(menus: MenuTree[], isLoggedIn: boolean) {
           errorElement: <RouteErrorPage />,
         },
         {
+          path: '/claim/mine',
+          element: withSuspense(ClaimMine),
+          errorElement: <RouteErrorPage />,
+        },
+        {
           path: '*',
           element: (
             <Navigate
@@ -159,6 +165,11 @@ export function createAppRouter(menus: MenuTree[], isLoggedIn: boolean) {
       {
         path: '/claim/advice/:token',
         element: withSuspense(ClaimAdvice),
+        errorElement: <RouteErrorPage />,
+      },
+      {
+        path: '/claim/mine',
+        element: withSuspense(ClaimMine),
         errorElement: <RouteErrorPage />,
       },
       {

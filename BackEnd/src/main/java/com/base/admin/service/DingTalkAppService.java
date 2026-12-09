@@ -93,6 +93,28 @@ public class DingTalkAppService {
         return new Credential(stored.clientId().trim(), stored.clientSecret().trim());
     }
 
+    /** 已启用的完整应用配置；JSAPI / 免登页用。 */
+    public Stored storedApp() {
+        Stored stored = loadStored();
+        if (stored == null || stored.enabled() == null || stored.enabled() != 1) {
+            return null;
+        }
+        if (!StringUtils.hasText(stored.clientId()) || !StringUtils.hasText(stored.clientSecret())) {
+            return null;
+        }
+        String corpId = blank(stored.corpId());
+        if (!StringUtils.hasText(corpId)) {
+            corpId = blank(dingTalkProperties.getCorpId());
+        }
+        return new Stored(
+                blank(stored.appId()),
+                blank(stored.agentId()),
+                stored.clientId().trim(),
+                stored.clientSecret().trim(),
+                corpId,
+                stored.enabled());
+    }
+
     public String corpId() {
         Stored stored = loadStored();
         if (stored != null && StringUtils.hasText(stored.corpId())) {

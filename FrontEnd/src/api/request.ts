@@ -32,7 +32,8 @@ function isDingTalkBridgePath() {
       path.includes('/train/cashier-assistant') ||
       path.includes('/robot/link-monitor/fill') ||
       path.includes('/claim/refs') ||
-      path.includes('/claim/advice')
+      path.includes('/claim/advice') ||
+      path.includes('/claim/mine')
     );
   } catch {
     return false;

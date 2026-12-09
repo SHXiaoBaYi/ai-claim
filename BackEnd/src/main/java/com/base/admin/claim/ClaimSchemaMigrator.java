@@ -237,6 +237,8 @@ public class ClaimSchemaMigrator implements ApplicationRunner {
                 "ALTER TABLE claim_case ADD INDEX idx_claim_case_symptom_product (symptom_category, product_group)");
         addIndexIfMissing("claim_history_case", "idx_claim_history_symptom_product",
                 "ALTER TABLE claim_history_case ADD INDEX idx_claim_history_symptom_product (symptom_category, product_group)");
+        addIndexIfMissing("claim_case", "idx_claim_case_sender",
+                "ALTER TABLE claim_case ADD INDEX idx_claim_case_sender (sender_id)");
         jdbc.execute("ALTER TABLE claim_case MODIFY reference_view TEXT");
         addColumnIfMissing("claim_case", "advice_decision",
                 "ALTER TABLE claim_case ADD COLUMN advice_decision VARCHAR(16) NOT NULL DEFAULT '' AFTER recommendation");

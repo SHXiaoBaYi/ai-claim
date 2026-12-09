@@ -8,6 +8,7 @@ import com.base.admin.claim.mapper.ClaimRobotMapper;
 import com.base.admin.claim.service.ClaimConversationService;
 import com.base.admin.claim.service.ClaimConversationService.ClaimFile;
 import com.base.admin.claim.service.ClaimConversationService.ClaimInbound;
+import com.base.admin.claim.service.ClaimMineService;
 import com.base.admin.claim.support.ClaimTexts;
 import com.base.admin.exception.BusinessException;
 import com.dingtalk.open.app.api.OpenDingTalkClient;
@@ -28,12 +29,17 @@ import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
@@ -52,7 +58,9 @@ public class ClaimDingTalkBridge implements ApplicationRunner {
 
     private final ClaimRobotMapper robotMapper;
     private final ClaimConversationService conversationService;
+    private final ClaimMineService mineService;
     private final ObjectMapper objectMapper;
+    private volatile String pluginIconMediaId = "";
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
     private final ExecutorService executor = Executors.newFixedThreadPool(4, runnable -> {
         Thread thread = new Thread(runnable, "claim-dingtalk");
@@ -134,11 +142,101 @@ public class ClaimDingTalkBridge implements ApplicationRunner {
                         .build();
                 client.start();
                 log.info("理赔机器人 Stream 已连接");
+                syncQuickEntrance(robot);
             } catch (Exception ex) {
                 client = null;
                 log.error("理赔机器人 Stream 连接失败: {}", ex.getMessage());
             }
         }
+    }
+
+    /**
+     * 单聊聊天区快捷入口「历史档案」：点开后 PC 侧栏 / 手机半浮层打开 H5 列表。
+     * 需要开放平台开通 Robot.SingleChat.ReadWrite，并把站点域名配进应用。
+     */
+    private void syncQuickEntrance(ClaimRobot robot) {
+        if (robot == null || ClaimTexts.blank(robot.getRobotCode())) {
+            log.info("理赔机器人未填 RobotCode，跳过历史档案快捷入口");
+            return;
+        }
+        if (ClaimTexts.blank(mineService.siteBase())) {
+            log.info("未配置 xby.claim.public-base-url，跳过历史档案快捷入口");
+            return;
+        }
+        try {
+            String token = token(robot);
+            String icon = uploadPluginIcon(robot, token);
+            Map<String, Object> plugin = new LinkedHashMap<>();
+            plugin.put("name", "{\"zh_CN\":\"历史档案\",\"en_US\":\"Archives\"}");
+            plugin.put("icon", icon);
+            plugin.put("pcUrl", mineService.quickEntrancePcUrl());
+            plugin.put("mobileUrl", mineService.quickEntranceMobileUrl());
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("robotCode", robot.getRobotCode().trim());
+            body.put("pluginInfoList", List.of(plugin));
+            HttpRequest request = HttpRequest.newBuilder(URI.create("https://api.dingtalk.com/v1.0/robot/plugins/set"))
+                    .timeout(Duration.ofSeconds(20))
+                    .header("Content-Type", "application/json")
+                    .header("x-acs-dingtalk-access-token", token)
+                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
+                    .build();
+            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            String raw = response.body() == null ? "" : response.body();
+            JsonNode node = objectMapper.readTree(raw.isBlank() ? "{}" : raw);
+            boolean ok = node.path("result").asBoolean(false)
+                    || response.statusCode() < 300 && !raw.contains("\"code\"");
+            if (!ok && response.statusCode() >= 300) {
+                log.warn("设置历史档案快捷入口失败 HTTP {} : {}", response.statusCode(), ClaimTexts.clip(raw, 200));
+            } else if (node.has("code") && !"0".equals(node.path("code").asText("0"))) {
+                log.warn("设置历史档案快捷入口失败: {}", ClaimTexts.clip(raw, 200));
+            } else {
+                log.info("已同步理赔机器人快捷入口：历史档案");
+            }
+        } catch (Exception ex) {
+            log.warn("同步历史档案快捷入口失败: {}", ex.getMessage());
+        }
+    }
+
+    /** 上传一张小图标给快捷入口；失败时退回文档示例 mediaId。 */
+    private String uploadPluginIcon(ClaimRobot robot, String token) {
+        if (!ClaimTexts.blank(pluginIconMediaId)) {
+            return pluginIconMediaId;
+        }
+        try {
+            // 1x1 PNG，仅用于拿到 mediaId
+            byte[] png = Base64.getDecoder().decode(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+            String boundary = "----claimPlugin" + System.currentTimeMillis();
+            String filename = "claim-mine.png";
+            byte[] head = ("--" + boundary + "\r\n"
+                    + "Content-Disposition: form-data; name=\"media\"; filename=\"" + filename + "\"\r\n"
+                    + "Content-Type: image/png\r\n\r\n").getBytes(StandardCharsets.UTF_8);
+            byte[] tail = ("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8);
+            byte[] body = new byte[head.length + png.length + tail.length];
+            System.arraycopy(head, 0, body, 0, head.length);
+            System.arraycopy(png, 0, body, head.length, png.length);
+            System.arraycopy(tail, 0, body, head.length + png.length, tail.length);
+            String access = ClaimTexts.blank(token) ? token(robot) : token;
+            HttpRequest request = HttpRequest.newBuilder(URI.create(
+                            "https://oapi.dingtalk.com/media/upload?access_token="
+                                    + URLEncoder.encode(access, StandardCharsets.UTF_8)
+                                    + "&type=image"))
+                    .timeout(Duration.ofSeconds(20))
+                    .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(body))
+                    .build();
+            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            JsonNode node = objectMapper.readTree(response.body() == null ? "{}" : response.body());
+            String mediaId = node.path("media_id").asText("");
+            if (!mediaId.isBlank()) {
+                pluginIconMediaId = mediaId;
+                return mediaId;
+            }
+            log.warn("快捷入口图标上传失败: {}", ClaimTexts.clip(response.body(), 160));
+        } catch (Exception ex) {
+            log.warn("快捷入口图标上传失败: {}", ex.getMessage());
+        }
+        return "@lALPDtXaDkO3j7hgYA";
     }
 
     private Void onCallback(ChatbotMessage message) {

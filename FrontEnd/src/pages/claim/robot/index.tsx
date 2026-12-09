@@ -72,7 +72,9 @@ const ClaimRobotPage = memo(function ClaimRobotPage() {
       <p className='mb-4 text-sm text-neutral-500'>
         这是单独的理赔机器人，不使用扫码登录那个应用。在钉钉开放平台新建企业内部应用，开通机器人单聊，把 Client
         ID、Client Secret 和 RobotCode
-        填在这里。启用后，坐席和门店在单聊里发投诉，机器人会边问边记，收齐后直接给出建议和依据。
+        填在这里。启用后，坐席和门店在单聊里发投诉，机器人会边问边记，收齐后直接给出建议和依据。启用成功后会自动同步单聊快捷入口「历史档案」（PC
+        侧栏 / 手机半浮层打开列表）。请同时在「钉钉应用配置」填好 CorpId、AgentId，并把站点域名加入 JS
+        安全域名；开放平台给理赔机器人应用开通 Robot.SingleChat.ReadWrite。
       </p>
       <div className='mb-4 flex items-center gap-2 text-sm'>
         <span>连接状态</span>
