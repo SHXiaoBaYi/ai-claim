@@ -7,6 +7,7 @@ import java.time.LocalDate;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ClaimFactParseTest {
@@ -64,10 +65,22 @@ class ClaimFactParseTest {
     void recognizesAbortAndIgnoresGreeting() {
         assertTrue(ClaimTexts.isAbortPhrase("不投诉了"));
         assertTrue(ClaimTexts.isAbortPhrase("中断投诉"));
+        assertTrue(ClaimTexts.isAbortPhrase("结束本单"));
         assertFalse(ClaimTexts.isAbortPhrase("你好"));
         assertFalse(ClaimTexts.isAbortPhrase("新投诉"));
         assertEquals("", ClaimTexts.customerNameOf("你好"));
         assertEquals("", ClaimTexts.productNameOf("你好"));
+    }
+
+    @Test
+    void recognizesHistoryListAndFollowCaseCommands() {
+        assertTrue(ClaimTexts.isHistoryListPhrase("我的档案"));
+        assertTrue(ClaimTexts.isHistoryListPhrase("历史记录"));
+        assertFalse(ClaimTexts.isHistoryListPhrase("顾客张三反馈羊肉太硬"));
+        assertEquals(49L, ClaimTexts.parseFollowCaseId("追问 #49"));
+        assertEquals(12L, ClaimTexts.parseFollowCaseId("继续12"));
+        assertNull(ClaimTexts.parseFollowCaseId("顾客张三反馈"));
+        assertTrue(ClaimTexts.dtmdMessage("结束本单").startsWith("dtmd://dingtalkclient/sendMessage?content="));
     }
 
     @Test

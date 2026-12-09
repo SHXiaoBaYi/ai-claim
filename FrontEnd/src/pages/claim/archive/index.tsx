@@ -20,6 +20,7 @@ const STATUS: Record<string, { text: string; color: string }> = {
   COLLECTING: { text: '收集中', color: 'processing' },
   RECOMMENDED: { text: '已出建议', color: 'success' },
   INTERRUPTED: { text: '已中断', color: 'default' },
+  CLOSED: { text: '已结束', color: 'default' },
 };
 
 function decisionText(row: ClaimAdviceDecision) {
@@ -94,6 +95,7 @@ const ClaimArchivePage = memo(function ClaimArchivePage() {
         COLLECTING: { text: '收集中' },
         RECOMMENDED: { text: '已出建议' },
         INTERRUPTED: { text: '已中断' },
+        CLOSED: { text: '已结束' },
       },
       render: (_, row) => {
         const item = STATUS[row.status || ''] || { text: row.status || '-', color: 'default' };

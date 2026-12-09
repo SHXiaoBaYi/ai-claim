@@ -335,11 +335,11 @@ public class ClaimDingTalkBridge implements ApplicationRunner {
                 send(webhook, text);
                 return;
             }
-            String markdown = ClaimTexts.blank(text) ? "综合建议：请人工处理。" : text.replace("\n", "\n\n");
+            String markdown = ClaimTexts.blank(text) ? "理赔助手" : text.replace("\n", "\n\n");
             String body = objectMapper.writeValueAsString(java.util.Map.of(
                     "msgtype", "actionCard",
                     "actionCard", java.util.Map.of(
-                            "title", "理赔建议",
+                            "title", "理赔助手",
                             "text", markdown,
                             "btnOrientation", "0",
                             "btns", buttons)));
@@ -365,7 +365,12 @@ public class ClaimDingTalkBridge implements ApplicationRunner {
             if (action == null || ClaimTexts.blank(action.url())) {
                 continue;
             }
-            text.append("\n").append(ClaimTexts.blank(action.title()) ? "打开" : action.title()).append("：").append(action.url());
+            String title = ClaimTexts.blank(action.title()) ? "打开" : action.title();
+            if (action.url().startsWith("dtmd://")) {
+                text.append("\n").append(title).append("：直接回复「").append(title).append("」");
+                continue;
+            }
+            text.append("\n").append(title).append("：").append(action.url());
         }
         return text.toString();
     }

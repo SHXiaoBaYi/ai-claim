@@ -18,6 +18,8 @@ public class ClaimCase extends BaseEntity {
     public static final String COLLECTING = "COLLECTING";
     public static final String RECOMMENDED = "RECOMMENDED";
     public static final String INTERRUPTED = "INTERRUPTED";
+    /** 用户主动点「结束本单」或明确结束。 */
+    public static final String CLOSED = "CLOSED";
 
     @TableId(type = IdType.AUTO)
     @Schema(description = "主键")
@@ -32,7 +34,7 @@ public class ClaimCase extends BaseEntity {
     @Schema(description = "钉钉发送人昵称")
     private String senderName;
 
-    @Schema(description = "COLLECTING / RECOMMENDED / INTERRUPTED")
+    @Schema(description = "COLLECTING / RECOMMENDED / INTERRUPTED / CLOSED")
     private String status;
 
     @Schema(description = "顾客姓名")

@@ -84,8 +84,55 @@ public final class ClaimTexts {
         if (value.contains("新投诉") || value.contains("再录")) {
             return false;
         }
-        return value.matches(".*(不投诉了|取消投诉|中断投诉|终止投诉|停止投诉|结束投诉|不录了|先不录|别录了|不用录|不弄了|不做了|不处理了|先算了).*")
-                || value.matches("^(取消|中断|终止|停止|结束|算了|不用了|罢了|取消吧|结束吧|停止吧|算了吧)$");
+        return value.matches(".*(不投诉了|取消投诉|中断投诉|终止投诉|停止投诉|结束投诉|结束本单|关闭本单|不录了|先不录|别录了|不用录|不弄了|不做了|不处理了|先算了).*")
+                || value.matches("^(取消|中断|终止|停止|结束|算了|不用了|罢了|取消吧|结束吧|停止吧|算了吧|结束本单|关闭本单)$");
+    }
+
+    /** 用户要看自己跟理赔机器人聊过的档案列表（钉钉单聊不能开侧边栏，只能在会话里发列表）。 */
+    public static boolean isHistoryListPhrase(String text) {
+        String value = empty(text).replaceAll("\\s+", "");
+        if (value.isEmpty() || value.length() > 24) {
+            return false;
+        }
+        return value.matches(".*(我的档案|历史档案|过往档案|历史记录|聊天记录|过往投诉|历史投诉|我的投诉|查看档案).*")
+                || value.matches("^(档案|历史|记录)$");
+    }
+
+    /**
+     * 解析「追问 #49」「继续 49」「打开档案49」。
+     * 点会话内按钮会回传这类短句。
+     */
+    public static Long parseFollowCaseId(String text) {
+        String value = empty(text).replaceAll("\\s+", "");
+        if (value.isEmpty() || value.length() > 32) {
+            return null;
+        }
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("^(?:追问|继续|打开档案|档案)[#＃:]?(\\d{1,12})$")
+                .matcher(value);
+        if (!matcher.matches()) {
+            return null;
+        }
+        try {
+            return Long.parseLong(matcher.group(1));
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    /** 钉钉 actionCard 会话内回调：点按钮等于用户发这句话。 */
+    public static String dtmdMessage(String content) {
+        String value = empty(content);
+        if (value.isBlank()) {
+            return "";
+        }
+        try {
+            String encoded = java.net.URLEncoder.encode(value, java.nio.charset.StandardCharsets.UTF_8)
+                    .replace("+", "%20");
+            return "dtmd://dingtalkclient/sendMessage?content=" + encoded;
+        } catch (Exception ex) {
+            return "dtmd://dingtalkclient/sendMessage?content=" + value;
+        }
     }
 
     /**

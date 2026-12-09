@@ -147,10 +147,17 @@ public class ClaimConversationService {
 
     private String handleLocked(ClaimInbound inbound, String conversationId, ClaimPace pace) {
         String text = ClaimTexts.empty(inbound.text());
+        if (ClaimTexts.isHistoryListPhrase(text)) {
+            return replyMyArchives(inbound, conversationId, text);
+        }
+        Long followId = ClaimTexts.parseFollowCaseId(text);
+        if (followId != null) {
+            return followArchive(inbound, conversationId, followId, text, pace);
+        }
         ClaimCase claim = current(conversationId);
         ClaimCase advised = latestRecommended(conversationId);
         boolean hasAdvice = advised != null && !ClaimTexts.blank(advised.getRecommendation());
-        if (claim == null && !hasAdvice && ClaimTexts.isAbortPhrase(text)) {
+        if (ClaimTexts.isAbortPhrase(text)) {
             return abort(inbound, conversationId, text);
         }
         if (claim != null || hasAdvice) {
@@ -167,11 +174,14 @@ public class ClaimConversationService {
                 }
                 clearAdviceRevise(conversationId);
             } else if (claim == null) {
-                return continueAdviceChat(inbound, conversationId, text, pace, intent);
+                String reply = continueAdviceChat(inbound, conversationId, text, pace, intent);
+                attachSessionButtons(advised, adviceLinkButtons(advised));
+                return reply;
             }
         }
         boolean created = false;
-        if (claim == null || ClaimCase.RECOMMENDED.equals(claim.getStatus()) || ClaimCase.INTERRUPTED.equals(claim.getStatus())) {
+        if (claim == null || ClaimCase.RECOMMENDED.equals(claim.getStatus()) || ClaimCase.INTERRUPTED.equals(claim.getStatus())
+                || ClaimCase.CLOSED.equals(claim.getStatus())) {
             claim = create(inbound, conversationId);
             created = true;
         }
@@ -194,7 +204,7 @@ public class ClaimConversationService {
         rememberClassification(claim);
         if (created && saved.isEmpty() && !hasClaimFact(claim)) {
             discard(claim.getId());
-            return openingScript();
+            return openingWithHistoryHint(conversationId, inbound.senderId());
         }
         String reply;
         if (ready(claim)) {
@@ -205,6 +215,7 @@ public class ClaimConversationService {
             caseMapper.updateById(claim);
             String question = packed == null ? "请再补充一点投诉信息。" : packed.substring(packed.indexOf('|') + 1);
             reply = collectedLine(claim) + question;
+            attachSessionButtons(claim, List.of());
         }
         reply = appendFileErrors(reply, inbound.files());
         saveMessage(claim.getId(), "bot", "text", reply);
@@ -212,6 +223,8 @@ public class ClaimConversationService {
     }
 
     private String abort(ClaimInbound inbound, String conversationId, String text) {
+        boolean explicitClose = ClaimTexts.empty(text).replaceAll("\\s+", "").contains("结束本单")
+                || ClaimTexts.empty(text).replaceAll("\\s+", "").contains("关闭本单");
         ClaimCase claim = current(conversationId);
         if (claim == null) {
             ClaimCase advised = latestRecommended(conversationId);
@@ -219,25 +232,219 @@ public class ClaimConversationService {
                 if (!text.isBlank()) {
                     saveMessage(advised.getId(), "user", inbound.msgType() == null ? "text" : inbound.msgType(), text);
                 }
+                advised.setStatus(explicitClose ? ClaimCase.CLOSED : ClaimCase.INTERRUPTED);
                 advised.setPendingSlot("");
                 caseMapper.updateById(advised);
-                String reply = "这张投诉先停在这里。还要改建议就直接说；要录新的一单，直接发投诉内容。";
+                String reply = explicitClose
+                        ? "本单已结束。要录新的一单，直接发投诉内容；要看过往档案，回复「我的档案」。"
+                        : "这张投诉先停在这里。还要改建议就直接说；要录新的一单，直接发投诉内容。";
                 saveMessage(advised.getId(), "bot", "text", reply);
                 return reply;
             }
-            return "当前没有进行中的投诉。要记录时，直接发投诉内容。";
+            return "当前没有进行中的投诉。要记录时，直接发投诉内容；要看过往档案，回复「我的档案」。";
         }
         if (!text.isBlank()) {
             saveMessage(claim.getId(), "user", inbound.msgType() == null ? "text" : inbound.msgType(), text);
         }
         saveFiles(claim.getId(), inbound.files());
         rememberClassification(claim);
-        claim.setStatus(ClaimCase.INTERRUPTED);
+        claim.setStatus(explicitClose ? ClaimCase.CLOSED : ClaimCase.INTERRUPTED);
         claim.setPendingSlot("");
         caseMapper.updateById(claim);
-        String reply = "这张投诉已中断，不再继续追问。需要重新记录时，直接发投诉内容，或回复「新投诉」。";
+        String reply = explicitClose
+                ? "本单已结束，不再继续追问。要录新的一单，直接发投诉内容；要看过往档案，回复「我的档案」。"
+                : "这张投诉已中断，不再继续追问。需要重新记录时，直接发投诉内容，或回复「新投诉」。";
         saveMessage(claim.getId(), "bot", "text", reply);
         return reply;
+    }
+
+    /** 钉钉单聊不能开侧边栏：过往档案以会话消息列表发出，点按钮等于发「追问 #id」。 */
+    private String replyMyArchives(ClaimInbound inbound, String conversationId, String text) {
+        List<ClaimCase> rows = listMyArchives(conversationId, inbound.senderId(), 8);
+        if (!text.isBlank() && !rows.isEmpty()) {
+            saveMessage(rows.get(0).getId(), "user", inbound.msgType() == null ? "text" : inbound.msgType(), text);
+        }
+        if (rows.isEmpty()) {
+            String empty = "还没有跟这个理赔机器人留下的档案。往上翻本会话也能看到聊天记录；要录入就直接发投诉内容。";
+            return empty;
+        }
+        StringBuilder reply = new StringBuilder();
+        reply.append("这是你跟理赔机器人聊过的最近档案（钉钉单聊不能开侧边栏，只能在会话里列出）。");
+        reply.append("往上翻本会话也能看到完整聊天记录。点下方按钮可追问该单，或回复「追问 #档案号」。\n");
+        List<ClaimAction> buttons = new ArrayList<>();
+        int index = 1;
+        for (ClaimCase row : rows) {
+            reply.append(index++).append(". #").append(row.getId())
+                    .append(" ").append(statusLabel(row.getStatus()))
+                    .append(" · ").append(ClaimTexts.blank(row.getCustomerName()) ? "顾客未填" : row.getCustomerName())
+                    .append(" · ").append(ClaimTexts.blank(row.getProductName()) ? "产品未填" : ClaimTexts.clip(row.getProductName(), 20))
+                    .append(" · ").append(ClaimTexts.blank(row.getSymptom()) ? "现象未填" : ClaimTexts.clip(row.getSymptom(), 24))
+                    .append('\n');
+            if (buttons.size() < 5 && canFollow(row)) {
+                buttons.add(new ClaimAction("追问 #" + row.getId(), ClaimTexts.dtmdMessage("追问 #" + row.getId())));
+            }
+        }
+        ClaimCase active = current(conversationId);
+        if (active == null) {
+            active = latestRecommended(conversationId);
+        }
+        attachSessionButtons(active, buttons);
+        saveMessage(rows.get(0).getId(), "bot", "text", reply.toString().trim());
+        return reply.toString().trim();
+    }
+
+    private String followArchive(ClaimInbound inbound, String conversationId, Long caseId, String text, ClaimPace pace) {
+        ClaimCase target = caseMapper.selectById(caseId);
+        if (target == null || !ownsCase(target, conversationId, inbound.senderId())) {
+            return "没有找到档案 #" + caseId + "，或它不属于当前会话。回复「我的档案」查看列表。";
+        }
+        ClaimCase collecting = current(conversationId);
+        if (collecting != null && !collecting.getId().equals(target.getId())) {
+            collecting.setStatus(ClaimCase.INTERRUPTED);
+            collecting.setPendingSlot("");
+            caseMapper.updateById(collecting);
+        }
+        if (!text.isBlank()) {
+            saveMessage(target.getId(), "user", inbound.msgType() == null ? "text" : inbound.msgType(), text);
+        }
+        if (!ClaimTexts.blank(inbound.sessionWebhook())) {
+            target.setSessionWebhook(ClaimTexts.clip(inbound.sessionWebhook(), 1000));
+        }
+        if (ClaimCase.COLLECTING.equals(target.getStatus())) {
+            String packed = nextQuestion(target);
+            target.setPendingSlot(packed == null ? "" : pendingOf(packed));
+            caseMapper.updateById(target);
+            String question = packed == null ? "请再补充一点投诉信息。" : packed.substring(packed.indexOf('|') + 1);
+            String reply = "已回到档案 #" + target.getId() + " 继续录入。\n" + collectedLine(target) + question;
+            attachSessionButtons(target, List.of());
+            saveMessage(target.getId(), "bot", "text", reply);
+            return reply;
+        }
+        if (ClaimTexts.blank(target.getRecommendation())) {
+            target.setStatus(ClaimCase.COLLECTING);
+            caseMapper.updateById(target);
+            String reply = "档案 #" + target.getId() + " 还没有综合建议，已重新打开录入。请继续补充投诉信息。";
+            attachSessionButtons(target, List.of());
+            saveMessage(target.getId(), "bot", "text", reply);
+            return reply;
+        }
+        target.setStatus(ClaimCase.RECOMMENDED);
+        target.setPendingSlot(ADVICE_REVISE);
+        caseMapper.updateById(target);
+        String reply = "已打开档案 #" + target.getId() + "。\n"
+                + ClaimTexts.clip(target.getRecommendation(), 500)
+                + "\n\n要追问或改建议，直接说改哪里；点「结束本单」可结束。";
+        attachSessionButtons(target, adviceLinkButtons(target));
+        saveMessage(target.getId(), "bot", "text", reply);
+        return reply;
+    }
+
+    private List<ClaimCase> listMyArchives(String conversationId, String senderId, int limit) {
+        int size = Math.max(1, Math.min(limit, 20));
+        List<ClaimCase> rows = caseMapper.selectList(new LambdaQueryWrapper<ClaimCase>()
+                .eq(ClaimCase::getConversationId, conversationId)
+                .orderByDesc(ClaimCase::getId)
+                .last("limit " + size));
+        if (!rows.isEmpty() || ClaimTexts.blank(senderId)) {
+            return rows;
+        }
+        return caseMapper.selectList(new LambdaQueryWrapper<ClaimCase>()
+                .eq(ClaimCase::getSenderId, senderId)
+                .orderByDesc(ClaimCase::getId)
+                .last("limit " + size));
+    }
+
+    private boolean ownsCase(ClaimCase claim, String conversationId, String senderId) {
+        if (claim == null) {
+            return false;
+        }
+        if (!ClaimTexts.blank(conversationId) && conversationId.equals(ClaimTexts.empty(claim.getConversationId()))) {
+            return true;
+        }
+        return !ClaimTexts.blank(senderId) && senderId.equals(ClaimTexts.empty(claim.getSenderId()));
+    }
+
+    private boolean canFollow(ClaimCase claim) {
+        if (claim == null || claim.getId() == null) {
+            return false;
+        }
+        String status = ClaimTexts.empty(claim.getStatus());
+        return ClaimCase.COLLECTING.equals(status)
+                || ClaimCase.RECOMMENDED.equals(status)
+                || ClaimCase.INTERRUPTED.equals(status)
+                || ClaimCase.CLOSED.equals(status);
+    }
+
+    private String statusLabel(String status) {
+        return switch (ClaimTexts.empty(status)) {
+            case ClaimCase.COLLECTING -> "收集中";
+            case ClaimCase.RECOMMENDED -> "已出建议";
+            case ClaimCase.INTERRUPTED -> "已中断";
+            case ClaimCase.CLOSED -> "已结束";
+            default -> status;
+        };
+    }
+
+    private String openingWithHistoryHint(String conversationId, String senderId) {
+        List<ClaimCase> rows = listMyArchives(conversationId, senderId, 1);
+        String base = openingScript();
+        pendingActions.set(List.of(new ClaimAction("我的档案", ClaimTexts.dtmdMessage("我的档案"))));
+        if (rows.isEmpty()) {
+            return base + "\n要看过往档案，点「我的档案」或直接回复这四个字。";
+        }
+        return base + "\n你之前跟机器人聊过档案，点「我的档案」可在本会话里列出（钉钉单聊不能开侧边栏）。";
+    }
+
+    /** 会话内结束按钮：dtmd 回传「结束本单」，不点则状态不变。 */
+    private ClaimAction closeButton() {
+        return new ClaimAction("结束本单", ClaimTexts.dtmdMessage("结束本单"));
+    }
+
+    private void attachCloseButton(ClaimCase claim) {
+        attachSessionButtons(claim, List.of());
+    }
+
+    private void attachSessionButtons(ClaimCase claim, List<ClaimAction> extra) {
+        List<ClaimAction> actions = new ArrayList<>();
+        List<ClaimAction> existing = pendingActions.get();
+        if (existing != null) {
+            actions.addAll(existing);
+        }
+        if (extra != null) {
+            for (ClaimAction action : extra) {
+                if (action == null || ClaimTexts.blank(action.url())) {
+                    continue;
+                }
+                boolean dup = actions.stream().anyMatch(item -> action.title().equals(item.title()));
+                if (!dup) {
+                    actions.add(action);
+                }
+            }
+        }
+        if (claim != null && (ClaimCase.COLLECTING.equals(claim.getStatus())
+                || ClaimCase.RECOMMENDED.equals(claim.getStatus()))) {
+            boolean hasClose = actions.stream().anyMatch(item -> "结束本单".equals(item.title()));
+            if (!hasClose) {
+                actions.add(closeButton());
+            }
+        }
+        if (!actions.isEmpty()) {
+            pendingActions.set(actions);
+        }
+    }
+
+    private List<ClaimAction> adviceLinkButtons(ClaimCase claim) {
+        List<ClaimAction> buttons = new ArrayList<>();
+        String base = publicBase();
+        if (base.isBlank() || claim == null || ClaimTexts.blank(claim.getReferenceToken())) {
+            return buttons;
+        }
+        String page = base + "/claim/advice/" + claim.getReferenceToken();
+        if (!ClaimTexts.blank(claim.getReferenceView())) {
+            buttons.add(new ClaimAction("查看参照", base + "/claim/refs/" + claim.getReferenceToken()));
+        }
+        buttons.add(new ClaimAction("查看消协法", page + "/law"));
+        return buttons;
     }
 
     /**
@@ -305,6 +512,9 @@ public class ClaimConversationService {
         boolean hasAdvice = advised != null && !ClaimTexts.blank(advised.getRecommendation());
         if (ClaimTexts.blank(text)) {
             return collecting != null ? TurnIntent.CONTINUE : TurnIntent.ASK;
+        }
+        if (ClaimTexts.isAbortPhrase(text)) {
+            return TurnIntent.ABORT;
         }
         if (!aiChatService.isEnabled()) {
             return fallbackIntent(text, collecting, advised);
@@ -866,7 +1076,7 @@ public class ClaimConversationService {
             claim.setStatus(ClaimCase.RECOMMENDED);
             claim.setPendingSlot("");
             caseMapper.updateById(claim);
-            pendingActions.set(adviceButtons(claim));
+            attachSessionButtons(claim, adviceLinkButtons(claim));
             return suggestion;
         } finally {
             if (pace != null) {
@@ -998,18 +1208,12 @@ public class ClaimConversationService {
         return refsUrl(claim);
     }
 
-    /** 卡片上的确定操作。没有公网地址时返回空，建议仍以文字发出。 */
+    /** 建议卡片按钮：参照/消协法链接 + 会话内「结束本单」回调。 */
     public List<ClaimAction> adviceButtons(ClaimCase claim) {
-        String base = publicBase();
-        if (base.isBlank() || claim == null || ClaimTexts.blank(claim.getReferenceToken())) {
-            return List.of();
+        List<ClaimAction> buttons = new ArrayList<>(adviceLinkButtons(claim));
+        if (claim != null) {
+            buttons.add(closeButton());
         }
-        String page = base + "/claim/advice/" + claim.getReferenceToken();
-        List<ClaimAction> buttons = new ArrayList<>();
-        if (!ClaimTexts.blank(claim.getReferenceView())) {
-            buttons.add(new ClaimAction("查看参照", base + "/claim/refs/" + claim.getReferenceToken()));
-        }
-        buttons.add(new ClaimAction("查看消协法", page + "/law"));
         return buttons;
     }
 
