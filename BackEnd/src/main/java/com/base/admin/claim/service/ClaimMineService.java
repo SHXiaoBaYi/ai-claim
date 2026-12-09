@@ -1,12 +1,14 @@
 package com.base.admin.claim.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.base.admin.claim.ClaimDingTalkBridge;
 import com.base.admin.claim.ClaimProperties;
 import com.base.admin.claim.domain.ClaimCase;
 import com.base.admin.claim.domain.ClaimRobot;
 import com.base.admin.claim.dto.ClaimMineAuthDTO;
 import com.base.admin.claim.dto.ClaimMineBootstrapVO;
 import com.base.admin.claim.dto.ClaimMineDetailVO;
+import com.base.admin.claim.dto.ClaimMineFollowVO;
 import com.base.admin.claim.dto.ClaimMineItemVO;
 import com.base.admin.claim.dto.ClaimMinePageVO;
 import com.base.admin.claim.mapper.ClaimCaseMapper;
@@ -18,6 +20,7 @@ import com.base.admin.service.DingTalkAuthService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
@@ -45,6 +48,8 @@ public class ClaimMineService {
     private final ClaimRobotMapper robotMapper;
     private final ClaimProperties claimProperties;
     private final ClaimMineSessionStore sessionStore;
+    private final ClaimConversationService conversationService;
+    private final ObjectProvider<ClaimDingTalkBridge> dingTalkBridge;
     private final DingTalkAppService dingTalkAppService;
     private final DingTalkAuthService dingTalkAuthService;
     private final ObjectMapper objectMapper;
@@ -76,7 +81,8 @@ public class ClaimMineService {
         vo.setNonceStr(nonce);
         vo.setSignature(signature);
         vo.setUrl(url);
-        vo.setOauthUrl(oauthUrl(app.clientId(), url));
+        // OAuth 回调必须是干净地址（开放平台「重定向 URL」常按精确路径配置），不要带 corpId 查询串
+        vo.setOauthUrl(oauthUrl(app.clientId(), siteBase() + "/claim/mine"));
         return vo;
     }
 
@@ -120,6 +126,31 @@ public class ClaimMineService {
         String follow = "追问 #" + claim.getId();
         vo.setFollowText(follow);
         vo.setFollowScheme(followScheme(follow));
+        return vo;
+    }
+
+    /**
+     * H5「继续追问」：服务端载入档案并 OTO 推到机器人单聊。
+     * 不依赖 PC 常失败的 jump_to_robot_chat。
+     */
+    public ClaimMineFollowVO follow(Long id, ClaimMineAuthDTO dto) {
+        String senderId = requireSender(dto);
+        String follow = "追问 #" + id;
+        String reply = conversationService.followFromMine(senderId, id);
+        boolean pushed = false;
+        ClaimDingTalkBridge bridge = dingTalkBridge.getIfAvailable();
+        if (bridge != null) {
+            pushed = bridge.pushOtoText(senderId, reply);
+        }
+        ClaimMineFollowVO vo = new ClaimMineFollowVO();
+        vo.setId(id);
+        vo.setReply(reply);
+        vo.setPushed(pushed);
+        vo.setFollowText(follow);
+        vo.setFollowScheme(followScheme(follow));
+        vo.setTip(pushed
+                ? "已载入档案并推送到理赔机器人会话，请回到机器人查看回复。"
+                : "已载入档案，但推送到钉钉失败。请回到理赔机器人，手动发送「" + follow + "」。");
         return vo;
     }
 
@@ -177,6 +208,9 @@ public class ClaimMineService {
             if (row.getUpdateTime() != null) {
                 item.setUpdateTime(TIME.format(row.getUpdateTime()));
             }
+            String follow = "追问 #" + row.getId();
+            item.setFollowText(follow);
+            item.setFollowScheme(followScheme(follow));
             items.add(item);
         }
         return items;
@@ -219,27 +253,58 @@ public class ClaimMineService {
         return base;
     }
 
-    /** 快捷入口打开的页面：PC 侧栏 / 手机半浮层。 */
+    /**
+     * 快捷入口先进「钉钉应用配置」H5 微应用容器，链接带钉钉动参，页面内再 JSAPI 免登。
+     * corpid / 页面 corpId 使用 $CORPID$，由钉钉在点击时替换成当前企业。
+     */
     public String quickEntrancePcUrl() {
-        String page = siteBase() + "/claim/mine";
-        return "dingtalk://dingtalkclient/page/link?url="
-                + URLEncoder.encode(page, StandardCharsets.UTF_8)
-                + "&pc_slide=true";
+        return openAppEntranceUrl("slide_panel");
     }
 
     public String quickEntranceMobileUrl() {
-        String page = siteBase() + "/claim/mine";
-        return "dingtalk://dingtalkclient/action/im_open_hybrid_panel?panelHeight=percent75&hybridType=online&pageUrl="
-                + URLEncoder.encode(page, StandardCharsets.UTF_8);
+        return openAppEntranceUrl("slide_panel");
+    }
+
+    private String openAppEntranceUrl(String containerType) {
+        DingTalkAppService.Stored app = dingTalkAppService.storedApp();
+        // 业务页带 corpId 动参，免登 JSAPI 优先读链接上的企业上下文
+        String page = siteBase() + "/claim/mine?corpId=$CORPID$&ddfrom=claim-mine";
+        if (app == null || !StringUtils.hasText(app.agentId())) {
+            return "dingtalk://dingtalkclient/page/link?url="
+                    + encodeKeepDingPlaceholders(page)
+                    + "&pc_slide=true";
+        }
+        StringBuilder link = new StringBuilder("dingtalk://dingtalkclient/action/openapp");
+        link.append("?corpid=$CORPID$");
+        link.append("&container_type=").append(URLEncoder.encode(containerType, StandardCharsets.UTF_8));
+        link.append("&app_id=0_").append(URLEncoder.encode(app.agentId().trim(), StandardCharsets.UTF_8));
+        link.append("&redirect_type=jump");
+        link.append("&redirect_url=").append(encodeKeepDingPlaceholders(page));
+        if ("slide_panel".equals(containerType)) {
+            // PC 侧栏宽度；需整体 encode
+            link.append("&slide_panel_option=")
+                    .append(URLEncoder.encode("{\"width\":480,\"showAppPage\":true}", StandardCharsets.UTF_8));
+        }
+        return link.toString();
+    }
+
+    /** URLEncode 后保留钉钉动参字面量，否则 $CORPID$ 会被编成 %24 导致无法替换。 */
+    private static String encodeKeepDingPlaceholders(String raw) {
+        String encoded = URLEncoder.encode(raw, StandardCharsets.UTF_8);
+        return encoded
+                .replace("%24CORPID%24", "$CORPID$")
+                .replace("%24ENCCID%24", "$ENCCID$")
+                .replace("%24DOUBLE_ENCCID%24", "$DOUBLE_ENCCID$");
     }
 
     private String oauthUrl(String clientId, String redirect) {
         if (!StringUtils.hasText(clientId) || !StringUtils.hasText(redirect)) {
             return "";
         }
+        // 不带 prompt=consent，避免弹出「此账号已在使用，可直接登录小巴依」授权页
         return "https://login.dingtalk.com/oauth2/auth?client_id="
                 + URLEncoder.encode(clientId, StandardCharsets.UTF_8)
-                + "&response_type=code&scope=openid&prompt=consent&state=claim-mine&redirect_uri="
+                + "&response_type=code&scope=openid&state=claim-mine&redirect_uri="
                 + URLEncoder.encode(redirect, StandardCharsets.UTF_8);
     }
 

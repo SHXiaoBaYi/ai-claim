@@ -151,8 +151,9 @@ public class ClaimDingTalkBridge implements ApplicationRunner {
     }
 
     /**
-     * 单聊聊天区快捷入口「历史档案」：点开后 PC 侧栏 / 手机半浮层打开 H5 列表。
-     * 需要开放平台开通 Robot.SingleChat.ReadWrite，并把站点域名配进应用。
+     * 单聊聊天区快捷入口「历史档案」：点开后进入钉钉微应用容器打开 H5 列表（才能免登）。
+     * plugins/set 是追加，必须先 clear 再 set，否则会叠出多个相同入口。
+     * 需要开放平台开通 Robot.SingleChat.ReadWrite，并把站点域名配进「钉钉应用配置」那个 H5 应用。
      */
     private void syncQuickEntrance(ClaimRobot robot) {
         if (robot == null || ClaimTexts.blank(robot.getRobotCode())) {
@@ -165,6 +166,8 @@ public class ClaimDingTalkBridge implements ApplicationRunner {
         }
         try {
             String token = token(robot);
+            String robotCode = robot.getRobotCode().trim();
+            clearQuickEntrance(token, robotCode);
             String icon = uploadPluginIcon(robot, token);
             Map<String, Object> plugin = new LinkedHashMap<>();
             plugin.put("name", "{\"zh_CN\":\"历史档案\",\"en_US\":\"Archives\"}");
@@ -172,15 +175,10 @@ public class ClaimDingTalkBridge implements ApplicationRunner {
             plugin.put("pcUrl", mineService.quickEntrancePcUrl());
             plugin.put("mobileUrl", mineService.quickEntranceMobileUrl());
             Map<String, Object> body = new LinkedHashMap<>();
-            body.put("robotCode", robot.getRobotCode().trim());
+            body.put("robotCode", robotCode);
             body.put("pluginInfoList", List.of(plugin));
-            HttpRequest request = HttpRequest.newBuilder(URI.create("https://api.dingtalk.com/v1.0/robot/plugins/set"))
-                    .timeout(Duration.ofSeconds(20))
-                    .header("Content-Type", "application/json")
-                    .header("x-acs-dingtalk-access-token", token)
-                    .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
-                    .build();
-            HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            HttpResponse<String> response = postRobotPlugin(
+                    "https://api.dingtalk.com/v1.0/robot/plugins/set", token, body);
             String raw = response.body() == null ? "" : response.body();
             JsonNode node = objectMapper.readTree(raw.isBlank() ? "{}" : raw);
             boolean ok = node.path("result").asBoolean(false)
@@ -190,11 +188,42 @@ public class ClaimDingTalkBridge implements ApplicationRunner {
             } else if (node.has("code") && !"0".equals(node.path("code").asText("0"))) {
                 log.warn("设置历史档案快捷入口失败: {}", ClaimTexts.clip(raw, 200));
             } else {
-                log.info("已同步理赔机器人快捷入口：历史档案");
+                log.info("已同步理赔机器人快捷入口：历史档案（已先清空再写入 1 个）");
             }
         } catch (Exception ex) {
             log.warn("同步历史档案快捷入口失败: {}", ex.getMessage());
         }
+    }
+
+    private void clearQuickEntrance(String token, String robotCode) {
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("robotCode", robotCode);
+            HttpResponse<String> response = postRobotPlugin(
+                    "https://api.dingtalk.com/v1.0/robot/plugins/clear", token, body);
+            String raw = response.body() == null ? "" : response.body();
+            JsonNode node = objectMapper.readTree(raw.isBlank() ? "{}" : raw);
+            if (response.statusCode() >= 300
+                    || (node.has("code") && !"0".equals(node.path("code").asText("0")))) {
+                log.warn("清空历史档案快捷入口失败 HTTP {} : {}",
+                        response.statusCode(), ClaimTexts.clip(raw, 200));
+            } else {
+                log.info("已清空理赔机器人快捷入口，准备重写");
+            }
+        } catch (Exception ex) {
+            log.warn("清空历史档案快捷入口失败: {}", ex.getMessage());
+        }
+    }
+
+    private HttpResponse<String> postRobotPlugin(String url, String token, Map<String, Object> body)
+            throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofSeconds(20))
+                .header("Content-Type", "application/json")
+                .header("x-acs-dingtalk-access-token", token)
+                .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
+                .build();
+        return http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 
     /** 上传一张小图标给快捷入口；失败时退回文档示例 mediaId。 */
@@ -412,6 +441,58 @@ public class ClaimDingTalkBridge implements ApplicationRunner {
             return;
         }
         sendCard(claim.getSessionWebhook(), reply, actions);
+    }
+
+    /**
+     * 历史档案页继续追问：用单聊 OTO 把回复推到用户与机器人会话。
+     * PC 端 jump_to_robot_chat 常提示「请在手机端查看」，不能只靠 scheme。
+     */
+    public boolean pushOtoText(String userId, String text) {
+        if (ClaimTexts.blank(userId) || ClaimTexts.blank(text)) {
+            return false;
+        }
+        ClaimRobot robot = load();
+        String robotCode = ClaimTexts.empty(robot.getRobotCode());
+        if (robotCode.isBlank()) {
+            log.warn("理赔机器人未配置 RobotCode，无法 OTO 推送");
+            return false;
+        }
+        try {
+            String token = token(robot);
+            int size = 1500;
+            String content = text;
+            boolean any = false;
+            for (int i = 0; i < content.length(); i += size) {
+                String chunk = content.substring(i, Math.min(content.length(), i + size));
+                String body = objectMapper.writeValueAsString(Map.of(
+                        "robotCode", robotCode,
+                        "userIds", List.of(userId.trim()),
+                        "msgKey", "sampleText",
+                        "msgParam", objectMapper.writeValueAsString(Map.of("content", chunk))));
+                HttpRequest request = HttpRequest.newBuilder(URI.create("https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend"))
+                        .timeout(Duration.ofSeconds(20))
+                        .header("Content-Type", "application/json")
+                        .header("x-acs-dingtalk-access-token", token)
+                        .POST(HttpRequest.BodyPublishers.ofString(body))
+                        .build();
+                HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString());
+                String raw = response.body() == null ? "" : response.body();
+                if (response.statusCode() >= 300) {
+                    log.warn("理赔 OTO 推送失败 status={} body={}", response.statusCode(), ClaimTexts.clip(raw, 240));
+                    return any;
+                }
+                JsonNode node = objectMapper.readTree(raw.isBlank() ? "{}" : raw);
+                if (node.path("processQueryKey").asText("").isBlank()) {
+                    log.warn("理赔 OTO 推送失败 body={}", ClaimTexts.clip(raw, 240));
+                    return any;
+                }
+                any = true;
+            }
+            return any;
+        } catch (Exception ex) {
+            log.warn("理赔 OTO 推送异常: {}", ex.getMessage());
+            return false;
+        }
     }
 
     private void sendCard(String webhook, String text, List<ClaimConversationService.ClaimAction> actions) {

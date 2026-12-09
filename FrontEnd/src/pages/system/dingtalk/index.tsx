@@ -82,7 +82,13 @@ const DingTalkConfigPage = memo(function DingTalkConfigPage() {
       className='max-w-3xl'
     >
       <p className='mb-4 text-sm text-neutral-500'>
-        用于钉钉扫码登录。Client Secret 只保存到数据库，页面只显示脱敏结果。扫码登录需在钉钉开放平台配置回调域名，并与本系统登录页同源。
+        用于钉钉扫码登录，也是「历史档案」快捷入口免登所用的同一个 H5 微应用（AgentId）。Client Secret
+        只保存到数据库，页面只显示脱敏结果。扫码登录需配置回调域名；历史档案免登还要求：开放平台 → 该应用 →
+        开发管理里，「应用首页地址」和「PC 端首页地址」都写成{' '}
+        <span className='font-mono text-neutral-700'>https://47.103.191.164/</span>
+        （只配 JS 安全域名不够，否则会报 error 9「对应企业没有…域名微应用」），改完后重新发布应用，并把{' '}
+        <span className='font-mono text-neutral-700'>https://47.103.191.164/claim/mine</span> 加进重定向 URL /
+        端内免登地址。
       </p>
       {saved?.hasClientSecret ? (
         <div className='mb-4 text-sm text-neutral-600'>

@@ -3,6 +3,7 @@ package com.base.admin.claim.controller;
 import com.base.admin.claim.dto.ClaimMineAuthDTO;
 import com.base.admin.claim.dto.ClaimMineBootstrapVO;
 import com.base.admin.claim.dto.ClaimMineDetailVO;
+import com.base.admin.claim.dto.ClaimMineFollowVO;
 import com.base.admin.claim.dto.ClaimMinePageVO;
 import com.base.admin.claim.service.ClaimMineService;
 import com.base.admin.common.Result;
@@ -47,5 +48,11 @@ public class ClaimMineController {
     @PostMapping("/{id}")
     public Result<ClaimMineDetailVO> detail(@PathVariable Long id, @RequestBody ClaimMineAuthDTO dto) {
         return Result.ok(mineService.detail(id, dto));
+    }
+
+    @Operation(summary = "继续追问：载入档案并推送到机器人单聊")
+    @PostMapping("/{id}/follow")
+    public Result<ClaimMineFollowVO> follow(@PathVariable Long id, @RequestBody ClaimMineAuthDTO dto) {
+        return Result.ok(mineService.follow(id, dto));
     }
 }

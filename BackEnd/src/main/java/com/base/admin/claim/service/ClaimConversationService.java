@@ -19,6 +19,7 @@ import com.base.admin.claim.support.ClaimConsumerLaw;
 import com.base.admin.claim.support.ClaimProductGroup;
 import com.base.admin.claim.support.ClaimSymptomCategory;
 import com.base.admin.claim.support.ClaimTexts;
+import com.base.admin.exception.BusinessException;
 import com.base.admin.service.AiChatService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -143,6 +144,46 @@ public class ClaimConversationService {
             return text;
         }
         return text + "\n\n" + ADVICE_CHAT_HINT;
+    }
+
+    /**
+     * 历史档案 H5「继续追问」：不依赖 jump_to_robot_chat（PC 常打不开），
+     * 按 senderId 载入选中档案，后续未新开投诉前改动都落在这份档案。
+     */
+    @Transactional
+    public String followFromMine(String senderId, Long caseId) {
+        pendingActions.remove();
+        revisionNote.remove();
+        if (ClaimTexts.blank(senderId) || caseId == null) {
+            throw new BusinessException("缺少档案或钉钉账号，无法继续追问");
+        }
+        ClaimCase target = caseMapper.selectById(caseId);
+        if (target == null || !ownsCase(target, "", senderId)) {
+            throw new BusinessException("没有找到档案 #" + caseId + "，或不属于当前账号");
+        }
+        String conversationId = ClaimTexts.empty(target.getConversationId());
+        if (conversationId.isBlank()) {
+            conversationId = "sender:" + senderId.trim();
+            target.setConversationId(conversationId);
+            caseMapper.updateById(target);
+        }
+        String follow = "追问 #" + caseId;
+        ClaimInbound inbound = new ClaimInbound(
+                conversationId,
+                "1",
+                senderId.trim(),
+                ClaimTexts.empty(target.getSenderName()),
+                follow,
+                "text",
+                List.of(),
+                ClaimTexts.empty(target.getSessionWebhook()));
+        synchronized (conversationId.intern()) {
+            try {
+                return followArchive(inbound, conversationId, caseId, follow, null);
+            } finally {
+                revisionNote.remove();
+            }
+        }
     }
 
     private String handleLocked(ClaimInbound inbound, String conversationId, ClaimPace pace) {
@@ -293,6 +334,12 @@ public class ClaimConversationService {
         return reply.toString().trim();
     }
 
+    /**
+     * 历史档案「继续追问」：把选中档案绑到当前会话。
+     * 资料没收齐 → 载入已记内容并继续追问缺项；
+     * 已出过建议 → 按这份档案重新出一份建议；
+     * 之后在未新开投诉前，改动都落在这份档案上。
+     */
     private String followArchive(ClaimInbound inbound, String conversationId, Long caseId, String text, ClaimPace pace) {
         ClaimCase target = caseMapper.selectById(caseId);
         if (target == null || !ownsCase(target, conversationId, inbound.senderId())) {
@@ -307,34 +354,44 @@ public class ClaimConversationService {
         if (!text.isBlank()) {
             saveMessage(target.getId(), "user", inbound.msgType() == null ? "text" : inbound.msgType(), text);
         }
+        if (!ClaimTexts.blank(conversationId)) {
+            target.setConversationId(conversationId);
+        }
+        if (!ClaimTexts.blank(inbound.senderId())) {
+            target.setSenderId(inbound.senderId());
+        }
+        if (!ClaimTexts.blank(inbound.senderName())) {
+            target.setSenderName(inbound.senderName());
+        }
         if (!ClaimTexts.blank(inbound.sessionWebhook())) {
             target.setSessionWebhook(ClaimTexts.clip(inbound.sessionWebhook(), 1000));
         }
-        if (ClaimCase.COLLECTING.equals(target.getStatus())) {
-            String packed = nextQuestion(target);
-            target.setPendingSlot(packed == null ? "" : pendingOf(packed));
-            caseMapper.updateById(target);
-            String question = packed == null ? "请再补充一点投诉信息。" : packed.substring(packed.indexOf('|') + 1);
-            String reply = "已回到档案 #" + target.getId() + " 继续录入。\n" + collectedLine(target) + question;
-            attachSessionButtons(target, List.of());
-            saveMessage(target.getId(), "bot", "text", reply);
-            return reply;
-        }
-        if (ClaimTexts.blank(target.getRecommendation())) {
+
+        String packed = nextQuestion(target);
+        if (packed != null) {
             target.setStatus(ClaimCase.COLLECTING);
+            target.setPendingSlot(pendingOf(packed));
             caseMapper.updateById(target);
-            String reply = "档案 #" + target.getId() + " 还没有综合建议，已重新打开录入。请继续补充投诉信息。";
+            String question = packed.substring(packed.indexOf('|') + 1);
+            String reply = "已载入档案 #" + target.getId() + "，资料还没收齐，请继续补充。\n"
+                    + collectedLine(target)
+                    + question;
             attachSessionButtons(target, List.of());
             saveMessage(target.getId(), "bot", "text", reply);
             return reply;
         }
-        target.setStatus(ClaimCase.RECOMMENDED);
-        target.setPendingSlot(ADVICE_REVISE);
-        caseMapper.updateById(target);
-        String reply = "已打开档案 #" + target.getId() + "。\n"
-                + ClaimTexts.clip(target.getRecommendation(), 500)
-                + "\n\n要追问或改建议，直接说改哪里；点「结束本单」可结束。";
-        attachSessionButtons(target, adviceLinkButtons(target));
+
+        // 资料已齐：有旧建议则重出，没有则直接出一份；本单成为当前可改建议的档案
+        boolean hadAdvice = !ClaimTexts.blank(target.getRecommendation());
+        if (hadAdvice) {
+            rejectCurrentAdvice(target);
+            revisionNote.set("用户从历史档案重新打开本单，请按当前档案资料重新出一份综合建议。");
+        }
+        String suggestion = finish(target, pace);
+        String reply = "已载入档案 #" + target.getId() + "，资料齐全，"
+                + (hadAdvice ? "已按这份档案重新出综合建议。" : "已按这份档案给出综合建议。")
+                + "之后在本会话里改建议，都会落在这份档案上；要录新投诉请直接发新内容或回复「新投诉」。\n\n"
+                + adviceChatReply(suggestion);
         saveMessage(target.getId(), "bot", "text", reply);
         return reply;
     }
@@ -804,9 +861,11 @@ public class ClaimConversationService {
     }
 
     private ClaimCase latestRecommended(String conversationId) {
+        // 按最近更新：从历史档案重新打开并重出建议后，后续改动落到这份档案
         return caseMapper.selectOne(new LambdaQueryWrapper<ClaimCase>()
                 .eq(ClaimCase::getConversationId, conversationId)
                 .eq(ClaimCase::getStatus, ClaimCase.RECOMMENDED)
+                .orderByDesc(ClaimCase::getUpdateTime)
                 .orderByDesc(ClaimCase::getId)
                 .last("limit 1"));
     }

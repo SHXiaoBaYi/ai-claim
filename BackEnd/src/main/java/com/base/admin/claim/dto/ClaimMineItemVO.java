@@ -36,4 +36,10 @@ public class ClaimMineItemVO {
 
     @Schema(description = "更新时间")
     private String updateTime;
+
+    @Schema(description = "点继续追问时发回机器人的原文")
+    private String followText;
+
+    @Schema(description = "打开机器人会话并自动发送的跳转")
+    private String followScheme;
 }

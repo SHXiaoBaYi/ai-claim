@@ -13,6 +13,29 @@ import type { RootState, AppDispatch } from '@/store';
 
 dayjs.locale('zh-cn');
 
+/**
+ * 快捷入口若仍指向旧前缀（如 /shxby/claim/mine），而前端已部署在站点根，
+ * React Router 会落到 * → /login。这里先把前缀剥掉再进路由。
+ */
+function normalizeClaimPublicPath() {
+  try {
+    const path = window.location.pathname || '';
+    const markers = ['/claim/mine', '/claim/refs/', '/claim/advice/'];
+    for (const marker of markers) {
+      const idx = path.indexOf(marker);
+      if (idx > 0) {
+        const next = path.slice(idx) + window.location.search + window.location.hash;
+        window.history.replaceState({}, '', next);
+        return;
+      }
+    }
+  } catch {
+    // ignore
+  }
+}
+
+normalizeClaimPublicPath();
+
 /** 钉钉打开的理赔 H5：不进后台登录门，也不等 getInfo。 */
 function isClaimPublicPath() {
   try {

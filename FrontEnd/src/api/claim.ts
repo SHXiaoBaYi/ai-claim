@@ -290,6 +290,8 @@ export type ClaimMineItem = {
   recommendationBrief?: string;
   adviceToken?: string;
   updateTime?: string;
+  followText?: string;
+  followScheme?: string;
 };
 
 export type ClaimMinePage = {
@@ -332,4 +334,17 @@ export function openClaimMineApi(data: ClaimMineAuth) {
 
 export function getClaimMineDetailApi(id: number, data: ClaimMineAuth) {
   return request.post<unknown, ClaimMineDetail>(`/claim/mine/${id}`, data);
+}
+
+export type ClaimMineFollow = {
+  id?: number;
+  reply?: string;
+  pushed?: boolean;
+  followText?: string;
+  followScheme?: string;
+  tip?: string;
+};
+
+export function followClaimMineApi(id: number, data: ClaimMineAuth) {
+  return request.post<unknown, ClaimMineFollow>(`/claim/mine/${id}/follow`, data);
 }
